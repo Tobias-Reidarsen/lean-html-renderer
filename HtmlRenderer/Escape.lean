@@ -115,6 +115,80 @@ def sanitizeAttrName (s : String) : String :=
   (if (s.map sanitizeAttrNameChar).toList.head?.any isAttrNameStartChar then "" else "_")
     ++ s.map sanitizeAttrNameChar
 
+/-- Whether `sanitizeAttrName` leaves `s` as it is, found without allocating: every
+character is an `isAttrNameChar` and the first an `isAttrNameStartChar`. The second fold's
+state is 0 before the first character, then 1 or 2 as that character may or may not begin a
+name. -/
+def isAttrName (s : String) : Bool :=
+  s.foldl (fun ok c => ok && isAttrNameChar c) true &&
+    s.foldl (fun (state : UInt8) c =>
+      if state == 0 then (if isAttrNameStartChar c then 1 else 2) else state) 0 == 1
+
+/-- What `sanitizeAttrName` compiles to (`sanitizeAttrName_eq_sanitizeAttrNameFast`).
+`sanitizeAttrName` maps the string twice and lists its characters; nearly every name is one
+already and is returned as it is. -/
+def sanitizeAttrNameFast (s : String) : String :=
+  if isAttrName s then s else
+    (if (s.map sanitizeAttrNameChar).toList.head?.any isAttrNameStartChar then "" else "_")
+      ++ s.map sanitizeAttrNameChar
+
+private theorem foldl_all (p : Char → Bool) (l : List Char) (ok : Bool) :
+    l.foldl (fun ok c => ok && p c) ok = (ok && l.all p) := by
+  induction l generalizing ok with
+  | nil => simp
+  | cons c l ih => rw [List.foldl_cons, ih, List.all_cons, Bool.and_assoc]
+
+private theorem foldl_startState_of_ne_zero (l : List Char) {state : UInt8} (h : state ≠ 0) :
+    l.foldl (fun (state : UInt8) c =>
+      if state == 0 then (if isAttrNameStartChar c then 1 else 2) else state) state = state := by
+  have hne : (state == 0) = false := by simpa using h
+  induction l with
+  | nil => rfl
+  | cons c l ih =>
+    rw [List.foldl_cons]
+    simp only [hne, Bool.false_eq_true, ↓reduceIte]
+    exact ih
+
+private theorem foldl_startState (l : List Char) :
+    (l.foldl (fun (state : UInt8) c =>
+      if state == 0 then (if isAttrNameStartChar c then 1 else 2) else state) 0 == 1)
+      = l.head?.any isAttrNameStartChar := by
+  cases l with
+  | nil => rfl
+  | cons c l =>
+    rw [List.foldl_cons]
+    simp only [beq_self_eq_true, ↓reduceIte]
+    by_cases h : isAttrNameStartChar c
+    · simp only [h, ↓reduceIte]
+      rw [foldl_startState_of_ne_zero l (by decide)]
+      simp [h]
+    · simp only [h, Bool.false_eq_true, ↓reduceIte]
+      rw [foldl_startState_of_ne_zero l (by decide)]
+      simp [h]
+
+private theorem map_sanitizeAttrNameChar_of_all {l : List Char}
+    (h : l.all isAttrNameChar = true) : l.map sanitizeAttrNameChar = l := by
+  induction l with
+  | nil => rfl
+  | cons c l ih =>
+    rw [List.all_cons, Bool.and_eq_true] at h
+    rw [List.map_cons, ih h.2]
+    simp [sanitizeAttrNameChar, h.1]
+
+@[csimp] theorem sanitizeAttrName_eq_sanitizeAttrNameFast :
+    @sanitizeAttrName = @sanitizeAttrNameFast := by
+  funext s
+  unfold sanitizeAttrName sanitizeAttrNameFast
+  by_cases h : isAttrName s = true
+  · simp only [h, ↓reduceIte]
+    unfold isAttrName at h
+    rw [String.foldl_eq_foldl_toList, String.foldl_eq_foldl_toList, foldl_all, foldl_startState,
+      Bool.true_and, Bool.and_eq_true] at h
+    have hmap : s.map sanitizeAttrNameChar = s :=
+      String.toList_injective (by rw [String.toList_map, map_sanitizeAttrNameChar_of_all h.1])
+    simp only [hmap, h.2, ↓reduceIte, String.empty_append]
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+
 /-- One rendered attribute: a `name="value"` pair, or a bare boolean flag
 (`name`, no value). Names and values are stored *unsanitized/unescaped*;
 `AttrFragment.render` is the only place that happens. -/
@@ -146,6 +220,28 @@ def AttrFragment.name : AttrFragment → String
 ASCII case; XML doesn't, but folding in both dialects keeps one `Attrs`
 value's attributes the same in either, and XHTML is often parsed as HTML. -/
 def attrNameKey (name : String) : String := name.map Char.toLower
+
+/-- What `attrNameKey` compiles to (`attrNameKey_eq_attrNameKeyFast`): a name with no
+upper-case letter, as nearly every one is, is its own key. -/
+def attrNameKeyFast (name : String) : String :=
+  if name.foldl (fun ok c => ok && c.toLower == c) true then name else name.map Char.toLower
+
+private theorem map_toLower_of_all {l : List Char}
+    (h : l.all (fun c => c.toLower == c) = true) : l.map Char.toLower = l := by
+  induction l with
+  | nil => rfl
+  | cons c l ih =>
+    rw [List.all_cons, Bool.and_eq_true] at h
+    rw [List.map_cons, ih h.2, beq_iff_eq.mp h.1]
+
+@[csimp] theorem attrNameKey_eq_attrNameKeyFast : @attrNameKey = @attrNameKeyFast := by
+  funext name
+  unfold attrNameKey attrNameKeyFast
+  split
+  · rename_i h
+    rw [String.foldl_eq_foldl_toList, foldl_all, Bool.true_and] at h
+    exact String.toList_injective (by rw [String.toList_map, map_toLower_of_all h])
+  · rfl
 
 /-- Render an attribute list to a string. This is the single choke point
 that makes any `Attrs` value safe to splice directly after a tag name.
