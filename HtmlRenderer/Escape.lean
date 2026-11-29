@@ -84,10 +84,32 @@ private theorem toList_join_map_escapeChar (l : List Char) (h : l.any needsEscap
   · rename_i h
     exact String.toList_injective (toList_join_map_escapeChar s.toList (by simpa using h))
 
+/-- `acc ++ escape s`, written straight into `acc`. -/
+def escapeInto (acc s : String) : String :=
+  if s.foldl (fun found c => found || needsEscape c) false then s.foldl escapeCharInto acc
+  else acc ++ s
+
+theorem escapeInto_eq (acc s : String) : escapeInto acc s = acc ++ escape s := by
+  unfold escapeInto escape
+  rw [String.foldl_eq_foldl_toList, foldl_needsEscape, Bool.false_or]
+  split
+  · rw [String.foldl_eq_foldl_toList, foldl_escapeCharInto]
+  · rename_i h
+    rw [String.toList_injective (toList_join_map_escapeChar s.toList (by simpa using h))]
+
 /-- Render one attribute as `name="escaped value"`, with a leading space
 so callers can concatenate these directly after a tag name. -/
 def renderAttr (name value : String) : String :=
   s!" {name}=\"{escape value}\""
+
+/-- `acc ++ renderAttr name value`, written straight into `acc`. -/
+def renderAttrInto (acc name value : String) : String :=
+  (escapeInto (acc.push ' ' ++ name ++ "=\"") value).push '"'
+
+theorem renderAttrInto_eq (acc name value : String) :
+    renderAttrInto acc name value = acc ++ renderAttr name value := by
+  simp [renderAttrInto, renderAttr, escapeInto_eq, String.push_eq_append, String.append_assoc]
+  rfl
 
 /-- Characters allowed to *begin* a sanitized attribute name: XML's
 `NameStartChar` production, restricted to ASCII. -/
@@ -255,6 +277,42 @@ where
     | f :: rest =>
       let key := attrNameKey (sanitizeAttrName f.name)
       if key ∈ seen then go seen rest else f.render dialect ++ go (key :: seen) rest
+
+/-- `acc ++ f.render dialect`, written straight into `acc`, given `f`'s sanitized name so
+that it is worked out once per fragment. -/
+def AttrFragment.renderInto (dialect : Dialect) (acc name : String) : AttrFragment → String
+  | .value _ val => renderAttrInto acc name val
+  | .flag _ =>
+    match dialect with
+    | .html5 => acc.push ' ' ++ name
+    | .xhtml => renderAttrInto acc name name
+
+theorem AttrFragment.renderInto_eq (dialect : Dialect) (acc : String) (f : AttrFragment) :
+    f.renderInto dialect acc (sanitizeAttrName f.name) = acc ++ f.render dialect := by
+  cases f <;> cases dialect <;>
+    simp [AttrFragment.renderInto, AttrFragment.render, AttrFragment.name, renderAttrInto_eq,
+      String.push_eq_append, String.append_assoc] <;> rfl
+
+/-- `acc ++ Attrs.render.go dialect seen attrs`, written straight into `acc`:
+`Attrs.render` builds a string per fragment and joins them from the right. -/
+def Attrs.renderInto (dialect : Dialect) (seen : List String) (acc : String) : Attrs → String
+  | [] => acc
+  | f :: rest =>
+    let name := sanitizeAttrName f.name
+    let key := attrNameKey name
+    if key ∈ seen then Attrs.renderInto dialect seen acc rest
+    else Attrs.renderInto dialect (key :: seen) (f.renderInto dialect acc name) rest
+
+theorem Attrs.renderInto_eq (dialect : Dialect) (seen : List String) (acc : String)
+    (attrs : Attrs) :
+    Attrs.renderInto dialect seen acc attrs = acc ++ Attrs.render.go dialect seen attrs := by
+  induction attrs generalizing seen acc with
+  | nil => simp [Attrs.renderInto, Attrs.render.go]
+  | cons f rest ih =>
+    simp only [Attrs.renderInto, Attrs.render.go]
+    split
+    · exact ih seen acc
+    · rw [ih, AttrFragment.renderInto_eq, String.append_assoc]
 
 /-- A single required `name="value"` attribute. -/
 def reqAttr (name value : String) : Attrs := [.value name value]
