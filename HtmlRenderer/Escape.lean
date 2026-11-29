@@ -22,6 +22,68 @@ def escapeChar (c : Char) : String :=
 def escape (s : String) : String :=
   String.join (s.toList.map escapeChar)
 
+def needsEscape (c : Char) : Bool := c == '&' || c == '<' || c == '>' || c == '"'
+
+/-- `acc ++ escapeChar c`, without building the one-character string. -/
+def escapeCharInto (acc : String) (c : Char) : String :=
+  match c with
+  | '&' => acc ++ "&amp;"
+  | '<' => acc ++ "&lt;"
+  | '>' => acc ++ "&gt;"
+  | '"' => acc ++ "&quot;"
+  | c => acc.push c
+
+/-- What `escape` compiles to (`escape_eq_escapeFast`). `escape` allocates a string per
+character; this returns a string with nothing to escape as it is, and otherwise builds the
+result in one buffer. -/
+def escapeFast (s : String) : String :=
+  if s.foldl (fun found c => found || needsEscape c) false then s.foldl escapeCharInto "" else s
+
+private theorem escapeCharInto_eq (acc : String) (c : Char) :
+    escapeCharInto acc c = acc ++ escapeChar c := by
+  unfold escapeCharInto escapeChar
+  split <;> first | rfl | exact String.push_eq_append _
+
+private theorem foldl_escapeCharInto (l : List Char) (acc : String) :
+    l.foldl escapeCharInto acc = acc ++ String.join (l.map escapeChar) := by
+  induction l generalizing acc with
+  | nil => simp
+  | cons c l ih =>
+    rw [List.foldl_cons, ih, escapeCharInto_eq, List.map_cons, String.join_cons,
+      String.append_assoc]
+
+private theorem foldl_needsEscape (l : List Char) (found : Bool) :
+    l.foldl (fun found c => found || needsEscape c) found = (found || l.any needsEscape) := by
+  induction l generalizing found with
+  | nil => simp
+  | cons c l ih => rw [List.foldl_cons, ih, List.any_cons, Bool.or_assoc]
+
+private theorem escapeChar_of_not_needsEscape {c : Char} (h : needsEscape c = false) :
+    escapeChar c = String.singleton c := by
+  unfold needsEscape at h
+  simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h
+  unfold escapeChar
+  split <;> simp_all
+
+private theorem toList_join_map_escapeChar (l : List Char) (h : l.any needsEscape = false) :
+    (String.join (l.map escapeChar)).toList = l := by
+  induction l with
+  | nil => simp
+  | cons c l ih =>
+    rw [List.any_cons, Bool.or_eq_false_iff] at h
+    rw [List.map_cons, String.join_cons, String.toList_append, ih h.2,
+      escapeChar_of_not_needsEscape h.1, String.toList_singleton]
+    rfl
+
+@[csimp] theorem escape_eq_escapeFast : @escape = @escapeFast := by
+  funext s
+  unfold escape escapeFast
+  rw [String.foldl_eq_foldl_toList, foldl_needsEscape, Bool.false_or]
+  split
+  · rw [String.foldl_eq_foldl_toList, foldl_escapeCharInto, String.empty_append]
+  · rename_i h
+    exact String.toList_injective (toList_join_map_escapeChar s.toList (by simpa using h))
+
 /-- Render one attribute as `name="escaped value"`, with a leading space
 so callers can concatenate these directly after a tag name. -/
 def renderAttr (name value : String) : String :=
