@@ -54,6 +54,116 @@ def renderChildren (dialect : Dialect) (lineBreaks : Bool) (parent : Tree) (bloc
       else renderInto dialect lineBreaks t acc)
 end
 
+/-- `acc ++ openTag dialect name attrs`, written straight into `acc`. -/
+def openTagInto (dialect : Dialect) (acc name : String) (attrs : Attrs) : String :=
+  (Attrs.renderInto dialect [] (acc.push '<' ++ name) attrs).push '>'
+
+/-- `acc ++ voidTag dialect name attrs`, written straight into `acc`. -/
+def voidTagInto (dialect : Dialect) (acc name : String) (attrs : Attrs) : String :=
+  match dialect with
+  | .html5 => openTagInto dialect acc name attrs
+  | .xhtml => Attrs.renderInto dialect [] (acc.push '<' ++ name) attrs ++ " />"
+
+/-- `acc` followed by the closing tag of `name`. -/
+def closeTagInto (acc name : String) : String :=
+  (acc ++ "</" ++ name).push '>'
+
+mutual
+/-- What `renderInto` compiles to (`renderInto_eq_renderIntoFast`). `renderInto` builds each
+tag and each attribute as a string of its own before appending it; this writes them straight
+into the accumulator. It also asks whether an element's children are all inline only when
+`lineBreaks` is on, the one case that uses the answer. -/
+def renderIntoFast (dialect : Dialect) (lineBreaks : Bool) : Tree → String → String
+  | .text s, acc => escapeInto acc s
+  | .verbatim _ s, acc => acc ++ s
+  | .elem e c attrs children, acc =>
+    if isVoid e then voidTagInto dialect acc (Web.vocab.name e) attrs
+    else
+      let parent : Tree := .elem e c attrs children
+      closeTagInto
+        (renderChildrenFast dialect lineBreaks parent (lineBreaks && !parent.childrenInline)
+          children (openTagInto dialect acc (Web.vocab.name e) attrs))
+        (Web.vocab.name e)
+  | .unchecked ns name c attrs children, acc =>
+    let parent : Tree := .unchecked ns name c attrs children
+    closeTagInto
+      (renderChildrenFast dialect lineBreaks parent (lineBreaks && !parent.childrenInline)
+        children (openTagInto dialect acc name attrs))
+      name
+
+def renderChildrenFast (dialect : Dialect) (lineBreaks : Bool) (parent : Tree) (block : Bool) :
+    List Tree → String → String
+  | [], acc => acc
+  | t :: ts, acc =>
+    renderChildrenFast dialect lineBreaks parent block ts
+      (if lineBreaks && block && !parent.isInlineIn t then
+        renderIntoFast dialect lineBreaks t (if acc.endsWith "\n" then acc else acc ++ "\n")
+          ++ "\n"
+      else renderIntoFast dialect lineBreaks t acc)
+end
+
+private theorem openTagInto_eq (dialect : Dialect) (acc name : String) (attrs : Attrs) :
+    openTagInto dialect acc name attrs = acc ++ openTag dialect name attrs := by
+  simp [openTagInto, openTag, Attrs.renderInto_eq, Attrs.render, String.push_eq_append,
+    String.append_assoc]
+  rfl
+
+private theorem voidTagInto_eq (dialect : Dialect) (acc name : String) (attrs : Attrs) :
+    voidTagInto dialect acc name attrs = acc ++ voidTag dialect name attrs := by
+  cases dialect
+  · simp [voidTagInto, voidTag, openTagInto_eq, openTag]
+  · simp [voidTagInto, voidTag, Attrs.renderInto_eq, Attrs.render, String.push_eq_append,
+      String.append_assoc]
+    rfl
+
+private theorem closeTagInto_eq (acc name : String) :
+    closeTagInto acc name = acc ++ s!"</{name}>" := by
+  simp [closeTagInto, String.push_eq_append, String.append_assoc]
+  rfl
+
+/-- `block` is only looked at when `lineBreaks` is on. -/
+private theorem renderChildren_and (dialect : Dialect) (lineBreaks : Bool) (parent : Tree)
+    (block : Bool) :
+    (ts : List Tree) → (acc : String) →
+      renderChildren dialect lineBreaks parent (lineBreaks && block) ts acc
+        = renderChildren dialect lineBreaks parent block ts acc
+  | [], _ => by simp [renderChildren]
+  | t :: ts, acc => by
+    simp only [renderChildren, ← Bool.and_assoc, Bool.and_self]
+    exact renderChildren_and dialect lineBreaks parent block ts _
+
+mutual
+private theorem renderIntoFast_eq (dialect : Dialect) (lineBreaks : Bool) :
+    (t : Tree) → (acc : String) →
+      renderIntoFast dialect lineBreaks t acc = renderInto dialect lineBreaks t acc
+  | .text s, acc => by simp [renderIntoFast, renderInto, escapeInto_eq]
+  | .verbatim _ s, acc => by simp [renderIntoFast, renderInto]
+  | .elem e c attrs children, acc => by
+    by_cases hv : isVoid e
+    · simp [renderIntoFast, renderInto, hv, voidTagInto_eq]
+    · simp only [renderIntoFast, renderInto, hv, Bool.false_eq_true, ↓reduceIte,
+        closeTagInto_eq, openTagInto_eq]
+      rw [renderChildrenFast_eq, renderChildren_and]
+  | .unchecked ns name c attrs children, acc => by
+    simp only [renderIntoFast, renderInto, closeTagInto_eq, openTagInto_eq]
+    rw [renderChildrenFast_eq, renderChildren_and]
+
+private theorem renderChildrenFast_eq (dialect : Dialect) (lineBreaks : Bool) (parent : Tree)
+    (block : Bool) :
+    (ts : List Tree) → (acc : String) →
+      renderChildrenFast dialect lineBreaks parent block ts acc
+        = renderChildren dialect lineBreaks parent block ts acc
+  | [], acc => by simp [renderChildrenFast, renderChildren]
+  | t :: ts, acc => by
+    simp only [renderChildrenFast, renderChildren]
+    rw [renderChildrenFast_eq dialect lineBreaks parent block ts]
+    simp only [renderIntoFast_eq dialect lineBreaks t]
+end
+
+@[csimp] theorem renderInto_eq_renderIntoFast : @renderInto = @renderIntoFast := by
+  funext dialect lineBreaks t acc
+  exact (renderIntoFast_eq dialect lineBreaks t acc).symm
+
 def indent (depth : Nat) (unit : String) : String :=
   String.join (List.replicate depth unit)
 
